@@ -1,11 +1,9 @@
 extends StaticBody3D
 
-signal destroyed
-
 func toggle_gate() -> void:
 	if get_meta("building_id", "") != "gate":
 		return
-	var is_open := not bool(get_meta("gate_open", true))
+	var is_open: bool = get_meta("gate_open", true) != true
 	set_meta("gate_open", is_open)
 	var blocker := get_node_or_null("GateBlocker") as CollisionShape3D
 	var closed_visual := get_node_or_null("GateClosedVisual") as MeshInstance3D

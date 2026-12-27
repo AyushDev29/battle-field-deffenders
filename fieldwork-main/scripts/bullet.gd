@@ -9,8 +9,8 @@ var tint := Color(1.0, 0.76, 0.28)
 var travelled := 0.0
 var max_distance := 95.0
 
-func setup(owner: Node3D, start: Vector3, travel_direction: Vector3, travel_speed: float, hit_damage: float, faction: String, color: Color) -> void:
-	shooter = owner
+func setup(shooter_node: Node3D, start: Vector3, travel_direction: Vector3, travel_speed: float, hit_damage: float, faction: String, color: Color) -> void:
+	shooter = shooter_node
 	position = start
 	direction = travel_direction.normalized()
 	speed = travel_speed
@@ -80,7 +80,8 @@ func _apply_hit(target: Object, at: Vector3) -> void:
 			var rise := number.create_tween()
 			rise.tween_property(number, "position", number.position + Vector3.UP * 1.1, 0.6)
 			rise.tween_callback(number.queue_free)
-		target.take_damage(damage * (2.0 if headshot else 1.0), shooter)
+		var score_points := 50 if by_player else 25
+		target.take_damage(damage * (2.0 if headshot else 1.0), score_points)
 		return
 	game.fx.impact(at, false)
 	if team == "enemy" and hit_node.is_in_group("defenders"):

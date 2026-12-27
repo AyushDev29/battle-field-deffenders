@@ -68,8 +68,8 @@ func _scatter(mesh: Mesh, material: Material, count: int, inner: float, outer: f
 		var angle := rng.randf() * TAU
 		var radius := sqrt(rng.randf_range(inner * inner, outer * outer))
 		var scale_value := rng.randf_range(low, high)
-		var basis := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * scale_value)
-		multi.set_instance_transform(i, Transform3D(basis, Vector3(cos(angle) * radius, lift * scale_value, sin(angle) * radius)))
+		var instance_basis := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * scale_value)
+		multi.set_instance_transform(i, Transform3D(instance_basis, Vector3(cos(angle) * radius, lift * scale_value, sin(angle) * radius)))
 	var node := MultiMeshInstance3D.new()
 	node.multimesh = multi
 	node.material_override = material

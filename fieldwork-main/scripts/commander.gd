@@ -151,7 +151,7 @@ func _issue() -> void:
 			"DEFEND": troop.set_command(flag_at + Vector3(side * 1.4, 0, 0))
 			"FOLLOW": troop.follow_player_commander()
 			"HOLD": troop.hold_position()
-			"RETREAT": troop.set_command(Vector3(side * 1.4 + float(selected % 3 - 1) * 4.5, 0, 7.0 + float(selected / 3) * 2.0))
+			"RETREAT": troop.set_command(Vector3(side * 1.4 + float(selected % 3 - 1) * 4.5, 0, 7.0 + float(selected) / 3.0 * 2.0))
 	game.squads[selected]["order"] = order
 	game.play_sfx("radio")
 

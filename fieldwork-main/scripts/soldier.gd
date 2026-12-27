@@ -19,6 +19,7 @@ var follow_commander := false
 var follow_refresh_wait := 0.0
 var health := 100.0
 var max_health := 100.0
+var level := 1
 var health_label: Label3D
 var health_bar_time := 0.0
 var hit_flash_time := 0.0
@@ -35,6 +36,8 @@ var recoil := 0.0
 var guard_range := 17.0
 var guard_damage := 12.0
 var guard_delay := 0.22
+var guard_target: Node3D
+var guard_scan_wait := 0.0
 const CLASSES := [["RIFLEMAN", 17.0, 12.0, 0.22, 1.0], ["SNIPER", 34.0, 55.0, 1.6, 0.8]]
 var kick := Vector3.ZERO
 var flash_sprite: Sprite3D
@@ -54,12 +57,16 @@ var magazine_size := 60
 var ammo := 60
 var reserve_ammo := 180
 var current_weapon := "machinegun"
+var sniper_ammo := 8
+var sniper_reserve := 32
+var scope_zoom := 3
 var machinegun_ammo := 60
 var machinegun_reserve := 180
 var pistol_ammo := 12
 var pistol_reserve := 48
 var machinegun_visual: Node3D
 var pistol_visual: Node3D
+var sniper_visual: Node3D
 var is_reloading := false
 var reload_remaining := 0.0
 var grenades_left := 3
@@ -74,6 +81,9 @@ func _ready() -> void:
 	guard_anchor = global_position
 	micro_target = guard_anchor
 	micro_wait = randf_range(0.5, 1.8)
+	# Stagger inexpensive target scans across the squad instead of making every
+	# soldier walk the full enemy list on every physics frame.
+	guard_scan_wait = randf_range(0.0, 0.24)
 	add_to_group("defenders")
 	var body_shape := CapsuleShape3D.new()
 	body_shape.radius = 0.32
@@ -162,8 +172,13 @@ func _make_visuals() -> void:
 			_build_weapon(_mat(Color(0.12, 0.15, 0.12)))
 			weapon_root.visible = false
 			var sleeve: Color = Visuals.PALETTES["commander" if is_commander else "soldier"]["uniform"]
+			sniper_visual = Node3D.new()
+			sniper_visual.name = "SniperView"
+			sniper_visual.visible = false
+			weapon_root.add_child(sniper_visual)
 			Visuals.view_gun(machinegun_visual, muzzle_flash, character_model, "AK", 0.26, Vector3(0, -0.02, -0.32), sleeve)
 			Visuals.view_gun(pistol_visual, null, character_model, "Pistol", 0.052, Vector3(0, -0.02, -0.04), sleeve)
+			Visuals.view_gun(sniper_visual, null, character_model, "Sniper", 0.2, Vector3(0, -0.02, -0.36), sleeve)
 			# The rifle in the model's hand is shown instead of the floating box gun.
 			weapon_root.visible = false
 			_update_weapon_visuals()
@@ -267,6 +282,7 @@ func _weapon_model_for_troop() -> String:
 func _update_weapon_visuals() -> void:
 	if is_instance_valid(machinegun_visual): machinegun_visual.visible = current_weapon == "machinegun"
 	if is_instance_valid(pistol_visual): pistol_visual.visible = current_weapon == "pistol"
+	if is_instance_valid(sniper_visual): sniper_visual.visible = current_weapon == "sniper"
 	if is_instance_valid(machinegun_visual) and not is_player:
 		machinegun_visual.scale = Vector3.ONE * 0.68
 	if is_instance_valid(pistol_visual) and not is_player:
@@ -412,7 +428,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		is_aiming = event.pressed
 		_apply_aim_view()
 	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
-		_switch_weapon()
+		if is_aiming and current_weapon in ["machinegun", "sniper"]:
+			scope_zoom = clampi(scope_zoom + (1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1), 3, 6)
+			_apply_aim_view()
+		else:
+			_switch_weapon()
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_R:
 			_start_reload()
@@ -447,7 +467,10 @@ func _physics_process(delta: float) -> void:
 		velocity.y = 5.4 if is_player and jump_requested else 0.0
 		if velocity.y > 0.0: game.play_sfx("jump")
 	jump_requested = false
-	move_and_slide()
+	# Wall-post and idle defenders still scan/fire, but standing bodies no longer
+	# run a full CharacterBody collision solve on every physics tick.
+	if is_player or not was_grounded or velocity.length_squared() > 0.0001:
+		move_and_slide()
 	if is_player and not was_grounded and is_on_floor(): game.play_sfx("land")
 	if is_player and was_grounded and is_on_wall() and Vector2(velocity.x, velocity.z).length() > 0.4:
 		var step_transform := global_transform.translated(Vector3.UP * 0.36)
@@ -483,24 +506,34 @@ func _update_player(delta: float) -> void:
 
 func _update_guard(delta: float) -> void:
 	fire_timer = maxf(0.0, fire_timer - delta)
-	var target_enemy: Node3D = null
-	var nearest := guard_range
-	for enemy in get_tree().get_nodes_in_group("enemies"):
-		if not is_instance_valid(enemy):
-			continue
-		var distance := global_position.distance_to(enemy.global_position)
-		if distance < nearest:
-			nearest = distance
-			target_enemy = enemy
+	guard_scan_wait -= delta
+	var target_enemy: Node3D = guard_target
+	if not is_instance_valid(target_enemy) or target_enemy.is_queued_for_deletion() or global_position.distance_squared_to(target_enemy.global_position) > guard_range * guard_range:
+		target_enemy = null
+		guard_target = null
+		guard_scan_wait = 0.0
+	if guard_scan_wait <= 0.0:
+		var nearest_squared := guard_range * guard_range
+		target_enemy = null
+		var active_enemies: Array = game.call("get_cached_enemy_actors")
+		for enemy in active_enemies:
+			if not is_instance_valid(enemy) or enemy.is_queued_for_deletion():
+				continue
+			var distance_squared := global_position.distance_squared_to(enemy.global_position)
+			if distance_squared < nearest_squared:
+				nearest_squared = distance_squared
+				target_enemy = enemy
+		guard_target = target_enemy
+		guard_scan_wait = float(game.call("get_guard_scan_interval")) + randf_range(0.0, 0.06)
 	if target_enemy and fire_timer <= 0.0:
-		look_at(Vector3(target_enemy.global_position.x, global_position.y, target_enemy.global_position.z), Vector3.UP)
-		var ray := PhysicsRayQueryParameters3D.create(global_position + Vector3.UP * 1.1, target_enemy.global_position + Vector3.UP * 0.9)
+		_look_at_flat(target_enemy.global_position)
+		var ray := PhysicsRayQueryParameters3D.create(global_position + Vector3.UP * 1.62, target_enemy.global_position + Vector3.UP * 1.05)
 		ray.exclude = [get_rid()]
 		var hit := get_world_3d().direct_space_state.intersect_ray(ray)
 		if hit and hit.collider == target_enemy:
-			look_at(Vector3(target_enemy.global_position.x, global_position.y, target_enemy.global_position.z), Vector3.UP)
-			var muzzle := weapon_root.to_global(Vector3(0.0, 0.0, -0.67))
-			game.call("spawn_bullet", self, muzzle, muzzle.direction_to(target_enemy.global_position + Vector3.UP * 0.9), 56.0, guard_damage, "friendly", Color(1.0, 0.76, 0.3))
+			_look_at_flat(target_enemy.global_position)
+			var muzzle := global_position + Vector3.UP * 1.62 + (-global_transform.basis.z * 0.62)
+			game.call("spawn_bullet", self, muzzle, muzzle.direction_to(target_enemy.global_position + Vector3.UP * 1.05), 56.0, guard_damage, "friendly", Color(1.0, 0.76, 0.3))
 			game.call("spawn_muzzle_flash", muzzle, Color(1.0, 0.72, 0.24))
 			shoot_animation_time = 0.3
 			fire_timer = guard_delay
@@ -546,10 +579,15 @@ func _update_guard(delta: float) -> void:
 		velocity.x = dir.x * guard_speed
 		velocity.z = dir.z * guard_speed
 		if not target_enemy and shoot_animation_time <= 0.0:
-			look_at(Vector3(move_to.x, global_position.y, move_to.z), Vector3.UP)
+			_look_at_flat(move_to)
 	else:
 		velocity.x = move_toward(velocity.x, 0, 18 * delta)
 		velocity.z = move_toward(velocity.z, 0, 18 * delta)
+
+func _look_at_flat(target: Vector3) -> void:
+	var flat_target := Vector3(target.x, global_position.y, target.z)
+	if global_position.distance_squared_to(flat_target) > 0.0001:
+		look_at(flat_target, Vector3.UP)
 
 func _shoot() -> void:
 	if not is_player or fire_timer > 0.0 or is_reloading:
@@ -557,9 +595,10 @@ func _shoot() -> void:
 	if ammo <= 0:
 		_start_reload()
 		return
-	fire_timer = 0.095 if current_weapon == "machinegun" else 0.3
+	fire_timer = 0.095 if current_weapon == "machinegun" else (0.85 if current_weapon == "sniper" else 0.3)
 	ammo -= 1
-	var muzzle := weapon_root.to_global(Vector3(0.0, 0.0, -1.0 if current_weapon == "machinegun" else -0.43))
+	var muzzle_offset := -1.2 if current_weapon == "sniper" else (-1.0 if current_weapon == "machinegun" else -0.43)
+	var muzzle := weapon_root.to_global(Vector3(0.0, 0.28, muzzle_offset))
 	var eye := view_camera.global_position
 	var forward := -view_camera.global_transform.basis.z
 	var spread := 0.0 if is_aiming else (0.008 + Vector2(velocity.x, velocity.z).length() * 0.0022)
@@ -571,11 +610,11 @@ func _shoot() -> void:
 	var direction := muzzle.direction_to(aim_point) if eye.distance_to(aim_point) > 2.5 else forward
 	look_pitch = clampf(look_pitch + (0.004 if is_aiming else 0.007), -0.72, 0.35)
 	camera_pivot.rotation.x = look_pitch
-	game.call("spawn_bullet", self, muzzle, direction, 72.0 if current_weapon == "machinegun" else 58.0, 16.0 if current_weapon == "machinegun" else 31.0, "friendly", Color(1.0, 0.78, 0.34))
+	game.call("spawn_bullet", self, muzzle, direction, 105.0 if current_weapon == "sniper" else (72.0 if current_weapon == "machinegun" else 58.0), 88.0 if current_weapon == "sniper" else (16.0 if current_weapon == "machinegun" else 31.0), "friendly", Color(1.0, 0.78, 0.34))
 	game.call("spawn_muzzle_flash", muzzle, Color(1.0, 0.72, 0.24))
 	shoot_animation_time = 0.22
 	recoil = 0.2
-	var power := 0.6 if current_weapon == "machinegun" else 1.0
+	var power := 1.7 if current_weapon == "sniper" else (0.6 if current_weapon == "machinegun" else 1.0)
 	if is_aiming: power *= 0.55
 	kick += Vector3(0.035, randf_range(-0.012, 0.012), randf_range(-0.03, 0.03)) * power
 	rotate_y(randf_range(-0.006, 0.006) * power)
@@ -593,23 +632,27 @@ func _shoot() -> void:
 
 func _switch_weapon() -> void:
 	if is_reloading: return
-	if current_weapon == "machinegun":
-		machinegun_ammo = ammo
-		machinegun_reserve = reserve_ammo
-		current_weapon = "pistol"
-		magazine_size = 12
-		ammo = pistol_ammo
-		reserve_ammo = pistol_reserve
-	else:
-		pistol_ammo = ammo
-		pistol_reserve = reserve_ammo
-		current_weapon = "machinegun"
-		magazine_size = 60
-		ammo = machinegun_ammo
-		reserve_ammo = machinegun_reserve
+	_save_current_ammo()
+	match current_weapon:
+		"machinegun": current_weapon = "pistol"
+		"pistol": current_weapon = "sniper"
+		_: current_weapon = "machinegun"
+	_load_current_ammo()
 	_update_weapon_visuals()
 	_apply_aim_view()
 	game.call("play_sfx", "swap")
+
+func _save_current_ammo() -> void:
+	match current_weapon:
+		"machinegun": machinegun_ammo = ammo; machinegun_reserve = reserve_ammo
+		"pistol": pistol_ammo = ammo; pistol_reserve = reserve_ammo
+		"sniper": sniper_ammo = ammo; sniper_reserve = reserve_ammo
+
+func _load_current_ammo() -> void:
+	match current_weapon:
+		"machinegun": magazine_size = 60; ammo = machinegun_ammo; reserve_ammo = machinegun_reserve
+		"pistol": magazine_size = 12; ammo = pistol_ammo; reserve_ammo = pistol_reserve
+		"sniper": magazine_size = 8; ammo = sniper_ammo; reserve_ammo = sniper_reserve
 
 func _start_reload() -> void:
 	if not is_player or is_reloading or ammo >= magazine_size or reserve_ammo <= 0: return
@@ -628,24 +671,25 @@ func _throw_grenade() -> void:
 
 func _apply_aim_view() -> void:
 	if is_instance_valid(view_camera):
-		if is_aiming and has_scope and current_weapon == "machinegun":
-			view_camera.fov = 16.0
+		if is_aiming and has_scope and current_weapon in ["machinegun", "sniper"]:
+			view_camera.fov = 82.0 / float(scope_zoom)
 		elif is_aiming:
 			view_camera.fov = 52.0 if current_weapon == "pistol" else 58.0
 		else:
 			view_camera.fov = 82.0
 	if is_instance_valid(game) and is_instance_valid(game.scope_overlay):
-		var scoped := is_aiming and has_scope and current_weapon == "machinegun"
+		var scoped := is_aiming and has_scope and current_weapon in ["machinegun", "sniper"]
 		game.scope_overlay.set("active", scoped)
 		game.crosshair.visible = not scoped
+		game.call("_set_aim_effects_hidden", is_aiming)
 
 func scope_is_visible() -> bool:
-	return is_player and is_aiming and has_scope and current_weapon == "machinegun"
+	return is_player and is_aiming and has_scope and current_weapon in ["machinegun", "sniper"]
 
 func weapon_hud_text() -> String:
 	var reload_text := "  ·  RELOADING" if is_reloading else ""
-	var scope_text := "  ·  RMB SCOPE" if has_scope and current_weapon == "machinegun" else ""
-	var weapon_label := "MACHINE GUN" if current_weapon == "machinegun" else "PISTOL"
+	var scope_text := "  ·  %dX SCOPE (WHEEL)" % scope_zoom if has_scope and current_weapon in ["machinegun", "sniper"] else ""
+	var weapon_label := "MACHINE GUN" if current_weapon == "machinegun" else ("PISTOL" if current_weapon == "pistol" else "SNIPER RIFLE")
 	return "%s  %02d/%02d  ·  RES %03d  ·  GRENADES %d%s%s" % [weapon_label, ammo, magazine_size, reserve_ammo, grenades_left, reload_text, scope_text]
 
 func resupply() -> void:
@@ -655,9 +699,20 @@ func resupply() -> void:
 	machinegun_reserve = 180
 	pistol_ammo = 12
 	pistol_reserve = 48
-	reserve_ammo = 180 if current_weapon == "machinegun" else 48
+	sniper_ammo = 8
+	sniper_reserve = 32
+	_load_current_ammo()
 	grenades_left = 3
 	is_reloading = false
+	_update_health_display()
+
+func upgrade_for_wave(new_level: int) -> void:
+	var capped_level := mini(new_level, 10)
+	while level < capped_level:
+		level += 1
+		var hp_gain := maxf(2.0, max_health * 0.025)
+		max_health += hp_gain
+		health = minf(max_health, health + hp_gain)
 	_update_health_display()
 
 func take_damage(amount: float) -> void:

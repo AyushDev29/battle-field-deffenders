@@ -16,6 +16,13 @@ var flat: AudioStreamPlayer
 var shake := 0.0
 var step_wait := 0.0
 var steps: AudioStreamPlayer
+var aim_suppressed := false
+
+func set_aim_suppressed(suppressed: bool) -> void:
+	aim_suppressed = suppressed
+	if not suppressed: return
+	for child in get_children():
+		if child is Sprite3D: child.queue_free()
 
 func _ready() -> void:
 	for i in 14:
@@ -62,13 +69,15 @@ func _sprite(texture: Texture2D, at: Vector3, size: float, tint: Color) -> Sprit
 	add_child(sprite)
 	return sprite
 
-func muzzle(at: Vector3) -> void:
-	var sprite := _sprite(BURST, at, 0.55, Color(1.0, 0.85, 0.5))
+func muzzle(at: Vector3, tint := Color(1.0, 0.85, 0.5)) -> void:
+	if aim_suppressed: return
+	var sprite := _sprite(BURST, at, 0.55, tint)
 	sprite.region_enabled = true
 	sprite.region_rect = Rect2(randi() % 2 * 256, 0, 256, 256)
 	get_tree().create_timer(0.05).timeout.connect(sprite.queue_free)
 
 func puff(at: Vector3, size: float, tint: Color, life: float, rise: float) -> void:
+	if aim_suppressed: return
 	var sprite := _sprite(SMOKE, at, size * 0.4, tint)
 	var tween := sprite.create_tween().set_parallel()
 	tween.tween_property(sprite, "position", at + Vector3(randf_range(-0.4, 0.4), rise, randf_range(-0.4, 0.4)), life)

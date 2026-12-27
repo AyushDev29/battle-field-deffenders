@@ -37,11 +37,11 @@ static func masonry_material(base: Color, seed_value: int) -> StandardMaterial3D
 	var color := Image.create(128, 128, false, Image.FORMAT_RGB8)
 	var bumps := Image.create(128, 128, false, Image.FORMAT_RGB8)
 	for y in 128:
-		var row := y / 21
+		var row := floori(float(y) / 21.0)
 		for x in 128:
 			var shifted := (x + (row % 2) * 21) % 128
 			var mortar := y % 21 < 2 or shifted % 42 < 2
-			var tone := grain.get_noise_2d(x, y) * 0.16 + float((row * 7 + shifted / 42 * 3) % 5) * 0.025 - 0.05
+			var tone := grain.get_noise_2d(x, y) * 0.16 + float((row * 7 + floori(float(shifted) / 42.0) * 3) % 5) * 0.025 - 0.05
 			var shade := base.darkened(0.35) if mortar else (base.lightened(tone) if tone > 0.0 else base.darkened(-tone))
 			color.set_pixel(x, y, shade)
 			var height := 0.2 if mortar else 0.75 + grain.get_noise_2d(x * 2.0, y * 2.0) * 0.2

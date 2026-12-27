@@ -3,6 +3,7 @@ extends CharacterBody3D
 const FieldMaterials = preload("res://scripts/field_materials.gd")
 const Visuals = preload("res://scripts/visuals.gd")
 const ENEMY_MODEL_PATH := "res://assets/models/enemy_raider.glb"
+const MAX_HEALTH_SCALE := 1.135
 
 var game
 var health := 90.0
@@ -41,6 +42,9 @@ var target_refresh_wait := 0.0
 var wire_slow_time := 0.0
 var wire_damage_wait := 0.0
 var no_shot_time := 0.0
+var melee_target: Node3D
+var melee_target_is_unit := false
+var melee_scan_wait := 0.0
 
 func configure(owner_game: Node3D, kind: int, wave_number: int) -> void:
 	game = owner_game
@@ -69,7 +73,10 @@ func configure(owner_game: Node3D, kind: int, wave_number: int) -> void:
 		health = 62.0
 		speed = 4.1
 		damage = 9.0
-	var scaling := pow(1.075, float(maxi(0, wave_number - 1)))
+	# Enemy durability rises gently through wave 10, then stays capped; later
+	# difficulty comes from enemy mix, numbers, damage, and movement.
+	var health_levels := mini(maxi(0, wave_number - 1), 9)
+	var scaling := minf(1.0 + float(health_levels) * 0.015, MAX_HEALTH_SCALE)
 	health *= scaling
 	damage *= 1.0 + float(maxi(0, wave_number - 1)) * 0.055
 	speed *= 1.0 + minf(0.18, float(maxi(0, wave_number - 1)) * 0.012)
@@ -435,7 +442,8 @@ func _physics_process(delta: float) -> void:
 	if cover_time > 0.0 and path_index >= path.size():
 		velocity.x = 0.0
 		velocity.z = 0.0
-	move_and_slide()
+	if is_helicopter or not is_on_floor() or velocity.length_squared() > 0.0001:
+		move_and_slide()
 	if not is_helicopter:
 		for structure in game.buildings:
 			if not is_instance_valid(structure) or structure.get_meta("building_id", "") != "barbed_wire": continue
@@ -481,32 +489,36 @@ func _physics_process(delta: float) -> void:
 			velocity.x *= 0.3
 			velocity.z *= 0.3
 			return
-	var target: Node = null
-	var target_is_unit := false
-	var target_dist := 2.35
-	for building in game.buildings:
-		if not is_instance_valid(building):
-			continue
-		var local_position: Vector3 = building.to_local(global_position)
-		var footprint: Vector2 = building.get_meta("model_footprint", building.get_meta("footprint"))
-		var edge_x := maxf(0.0, absf(local_position.x) - footprint.x * 0.5)
-		var edge_z := maxf(0.0, absf(local_position.z) - footprint.y * 0.5)
-		var dist := Vector2(edge_x, edge_z).length()
-		if dist < target_dist:
-			target_dist = dist
-			target = building
-	for defender in get_tree().get_nodes_in_group("defenders"):
-		if not is_instance_valid(defender): continue
-		var defender_distance := global_position.distance_to(defender.global_position)
-		if defender_distance < target_dist:
-			target_dist = defender_distance
-			target = defender
-			target_is_unit = true
-	if target and attack_wait <= 0.0:
-		if target_is_unit:
-			target.call("take_damage", damage * 0.7)
+	melee_scan_wait -= delta
+	if melee_scan_wait <= 0.0 or not is_instance_valid(melee_target) or melee_target.is_queued_for_deletion():
+		melee_target = null
+		melee_target_is_unit = false
+		var target_dist := 2.35
+		for building in game.buildings:
+			if not is_instance_valid(building) or building.is_queued_for_deletion():
+				continue
+			var local_position: Vector3 = building.to_local(global_position)
+			var footprint: Vector2 = building.get_meta("model_footprint", building.get_meta("footprint"))
+			var edge_x := maxf(0.0, absf(local_position.x) - footprint.x * 0.5)
+			var edge_z := maxf(0.0, absf(local_position.z) - footprint.y * 0.5)
+			var dist_squared := edge_x * edge_x + edge_z * edge_z
+			if dist_squared < target_dist * target_dist:
+				target_dist = sqrt(dist_squared)
+				melee_target = building
+		for defender in game.call("get_cached_defender_actors"):
+			if not is_instance_valid(defender) or defender.is_queued_for_deletion():
+				continue
+			var defender_distance_squared: float = global_position.distance_squared_to(defender.global_position)
+			if defender_distance_squared < target_dist * target_dist:
+				target_dist = sqrt(defender_distance_squared)
+				melee_target = defender
+				melee_target_is_unit = true
+		melee_scan_wait = float(game.call("get_melee_scan_interval")) + randf_range(0.0, 0.06)
+	if is_instance_valid(melee_target) and attack_wait <= 0.0:
+		if melee_target_is_unit:
+			melee_target.call("take_damage", damage * 0.7)
 		else:
-			target.call("damage_building", damage)
+			melee_target.call("damage_building", damage)
 		game.call("play_sfx", "hurt", global_position)
 		attack_wait = 0.9
 		velocity.x = 0.0
@@ -514,7 +526,7 @@ func _physics_process(delta: float) -> void:
 
 func _choose_objective() -> Node3D:
 	var candidates: Array[Node3D] = []
-	for defender in get_tree().get_nodes_in_group("defenders"):
+	for defender in game.call("get_cached_defender_actors"):
 		if is_instance_valid(defender) and float(defender.get("health")) > 0.0:
 			candidates.append(defender)
 	for building in game.buildings:
@@ -545,7 +557,7 @@ func _choose_objective() -> Node3D:
 			best = candidate
 	return best
 
-func take_damage(amount: float, attacker: Node = null) -> void:
+func take_damage(amount: float, score_points: int = 25) -> void:
 	if health <= 0.0: return
 	health = maxf(0.0, health - amount)
 	health_bar_time = 3.0
@@ -553,7 +565,7 @@ func take_damage(amount: float, attacker: Node = null) -> void:
 	_update_health_display()
 	if is_instance_valid(game): game.call("spawn_muzzle_flash", global_position + Vector3.UP * 0.95, Color(1.0, 0.22, 0.12))
 	if health <= 0.0:
-		game.enemy_destroyed(self, attacker)
+		game.enemy_destroyed(self, score_points)
 	elif cover_wait <= 0.0 and not (heavy or is_tank or is_sniper or is_helicopter):
 		_take_cover()
 

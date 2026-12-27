@@ -29,13 +29,23 @@ var extras
 var money := 900
 var wave_kills := 0
 var wave_reward_preview := 0
+var kill_points_total := 0
+var player_kill_score := 0
+var wave_start_money := 0
+var wave_start_points := 0
+var wave_start_player_kills := 0
 var wave := 1
 var base_level := 1
+var hq_level := 1
+var defender_level := 1
 var mode := "build"
 var selected_building := ""
 var selected_rotation := 0
 var placement_tool := false
 var erase_mode := false
+var placement_grid_enabled := true
+var placement_grid: MeshInstance3D
+var grid_button: Button
 var buildings: Array[Node3D] = []
 var soldiers: Array[CharacterBody3D] = []
 var enemies_left := 0
@@ -44,6 +54,14 @@ var spawn_timer := 0.0
 var raid_time_remaining := 0.0
 var spawn_interval := 2.5
 var turret_clock := 0.0
+var actor_cache_wait := 0.0
+var cached_enemy_actors: Array[Node3D] = []
+var cached_defender_actors: Array[Node3D] = []
+var guard_scan_interval := 0.22
+var melee_scan_interval := 0.14
+var muzzle_light_pool: Array[OmniLight3D] = []
+var muzzle_light_time_left: Array[float] = []
+var aim_effects_hidden := false
 var hq: StaticBody3D
 var commander
 var camera: Camera3D
@@ -62,9 +80,11 @@ var top_bar: Panel
 var spectator_menu_button: Button
 var info_label: Label
 var money_label: Label
+var kill_score_label: Label
 var phase_label: Label
 var status_label: Label
 var start_button: Button
+var restart_wave_button: Button
 var play_button: Button
 var soldier_player
 var preview: MeshInstance3D
@@ -104,6 +124,15 @@ func _ready() -> void:
 	add_child(squad_command)
 
 func _process(delta: float) -> void:
+	for light_index in range(muzzle_light_time_left.size()):
+		if muzzle_light_time_left[light_index] > 0.0:
+			muzzle_light_time_left[light_index] = maxf(0.0, muzzle_light_time_left[light_index] - delta)
+			if muzzle_light_time_left[light_index] <= 0.0 and is_instance_valid(muzzle_light_pool[light_index]):
+				muzzle_light_pool[light_index].visible = false
+	actor_cache_wait -= delta
+	if actor_cache_wait <= 0.0:
+		_refresh_actor_caches()
+		actor_cache_wait = 0.16
 	if command_view_active or spectator_mode:
 		_update_command_camera(delta)
 	turret_clock += delta
@@ -115,7 +144,7 @@ func _process(delta: float) -> void:
 	if mode == "raid" and spawn_left > 0:
 		spawn_timer -= delta
 		if spawn_timer <= 0.0:
-			if get_tree().get_nodes_in_group("enemies").size() < MAX_ACTIVE_ENEMIES:
+			if get_tree().get_node_count_in_group("enemies") < MAX_ACTIVE_ENEMIES:
 				_spawn_enemy()
 				spawn_left -= 1
 				spawn_timer = spawn_interval
@@ -129,10 +158,52 @@ func _process(delta: float) -> void:
 			var scoped_now: bool = soldier_player.call("scope_is_visible")
 			scope_overlay.set("active", scoped_now)
 			crosshair.visible = not scoped_now
-	if mode == "raid" and spawn_left <= 0 and get_tree().get_nodes_in_group("enemies").is_empty() and raid_time_remaining <= 0.0:
+			if is_instance_valid(extras): extras.visible = not scoped_now
+			_set_aim_effects_hidden(soldier_player.is_aiming)
+		else:
+			_set_aim_effects_hidden(false)
+			if is_instance_valid(extras): extras.visible = true
+		if is_instance_valid(restart_wave_button):
+			restart_wave_button.visible = command_view_active and not spectator_menu_hidden
+	else:
+		_set_aim_effects_hidden(false)
+		if is_instance_valid(extras): extras.visible = true
+		if is_instance_valid(restart_wave_button):
+			restart_wave_button.visible = false
+	if mode == "raid" and spawn_left <= 0 and get_tree().get_node_count_in_group("enemies") == 0 and raid_time_remaining <= 0.0:
 		_wave_cleared()
 	if mode in ["build", "deploy"]:
 		_update_preview()
+	if is_instance_valid(placement_grid):
+		placement_grid.visible = placement_grid_enabled and mode in ["build", "deploy"]
+
+func _refresh_actor_caches() -> void:
+	cached_enemy_actors.clear()
+	for actor in get_tree().get_nodes_in_group("enemies"):
+		if is_instance_valid(actor) and not actor.is_queued_for_deletion() and actor is Node3D:
+			cached_enemy_actors.append(actor as Node3D)
+	cached_defender_actors.clear()
+	for actor in get_tree().get_nodes_in_group("defenders"):
+		if is_instance_valid(actor) and not actor.is_queued_for_deletion() and actor is Node3D:
+			cached_defender_actors.append(actor as Node3D)
+	# Keep the visual assets and animation quality unchanged. Only ease the
+	# repeated target scans a little when the actor count grows.
+	var actor_load := cached_enemy_actors.size() + cached_defender_actors.size()
+	var excess_load := float(maxi(0, actor_load - 80))
+	guard_scan_interval = clampf(0.22 + excess_load * 0.0003, 0.22, 0.35)
+	melee_scan_interval = clampf(0.14 + excess_load * 0.0002, 0.14, 0.2)
+
+func get_cached_enemy_actors() -> Array[Node3D]:
+	return cached_enemy_actors
+
+func get_cached_defender_actors() -> Array[Node3D]:
+	return cached_defender_actors
+
+func get_guard_scan_interval() -> float:
+	return guard_scan_interval
+
+func get_melee_scan_interval() -> float:
+	return melee_scan_interval
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and event.keycode == KEY_F11:
@@ -186,6 +257,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_rotate_preview()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_X and mode in ["build", "deploy"]:
 		_toggle_eraser()
+	if event is InputEventKey and event.pressed and event.keycode == KEY_V and mode in ["build", "deploy"]:
+		_toggle_placement_grid()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_G:
 		if mode in ["build", "deploy"]:
 			_toggle_nearest_gate()
@@ -223,6 +296,7 @@ func _toggle_spectator_menu() -> void:
 func _sync_command_menu_button() -> void:
 	if not is_instance_valid(spectator_menu_button): return
 	spectator_menu_button.visible = spectator_mode or command_view_active
+	money_label.visible = not spectator_menu_button.visible
 	if not spectator_menu_button.visible:
 		spectator_menu_hidden = false
 		left_panel.show()
@@ -290,6 +364,28 @@ func _make_world() -> void:
 	add_child(ground)
 	add_child(BattlefieldScript.new())
 	add_child(load("res://scripts/atmosphere.gd").new())
+	_create_placement_grid()
+
+func _create_placement_grid() -> void:
+	var grid_mesh := ImmediateMesh.new()
+	var grid_material := StandardMaterial3D.new()
+	grid_material.albedo_color = Color(0.64, 0.83, 0.48, 0.25)
+	grid_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	grid_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	grid_material.no_depth_test = false
+	grid_mesh.surface_begin(Mesh.PRIMITIVE_LINES, grid_material)
+	for index in range(-24, 25):
+		var coordinate := float(index) * GRID
+		grid_mesh.surface_add_vertex(Vector3(coordinate, 0.025, -HALF_MAP))
+		grid_mesh.surface_add_vertex(Vector3(coordinate, 0.025, HALF_MAP))
+		grid_mesh.surface_add_vertex(Vector3(-HALF_MAP, 0.025, coordinate))
+		grid_mesh.surface_add_vertex(Vector3(HALF_MAP, 0.025, coordinate))
+	grid_mesh.surface_end()
+	placement_grid = MeshInstance3D.new()
+	placement_grid.name = "PlacementGrid"
+	placement_grid.mesh = grid_mesh
+	placement_grid.visible = placement_grid_enabled
+	add_child(placement_grid)
 
 func _terrain_height(_x: float, _z: float) -> float:
 	return 0.0
@@ -311,6 +407,7 @@ func _make_hq() -> void:
 	var data := {"id": "hq", "name": "Headquarters", "size": Vector2(5.2, 4.6), "hp": 1000.0}
 	hq = _create_building("hq", Vector3(0.0, _terrain_height(0.0, 0.0), 0.0), data)
 	hq.name = "Headquarters"
+	hq.set_meta("level", hq_level)
 	buildings.append(hq)
 
 func _make_commander() -> void:
@@ -321,6 +418,7 @@ func _make_commander() -> void:
 	commander.name = "Field Commander"
 	commander.position = Vector3(4.0, 0.1, 6.0)
 	add_child(commander)
+	commander.call("upgrade_for_wave", defender_level)
 
 func _make_sounds() -> void:
 	sfx_streams["rifle"] = _synth_sound("rifle")
@@ -374,10 +472,10 @@ func spawn_bullet(shooter: Node3D, origin: Vector3, direction: Vector3, travel_s
 	projectile.call("setup", shooter, origin, direction, travel_speed, hit_damage, faction, color)
 	add_child(projectile)
 
-func spawn_grenade(owner: Node3D, origin: Vector3, throw_velocity: Vector3) -> void:
+func spawn_grenade(thrower: Node3D, origin: Vector3, throw_velocity: Vector3) -> void:
 	var grenade: RigidBody3D = GrenadeScript.new()
 	add_child(grenade)
-	grenade.call("launch", self, owner, origin, throw_velocity)
+	grenade.call("launch", self, thrower, origin, throw_velocity)
 
 func grenade_exploded(at: Vector3) -> void:
 	const BLAST_RADIUS := 7.0
@@ -412,6 +510,7 @@ func spawn_explosion(at: Vector3, blast_radius: float, tint: Color) -> void:
 	blast_mesh.radius = 0.5
 	blast_mesh.height = 1.0
 	blast.mesh = blast_mesh
+	blast.add_to_group("aim_hidden_effects")
 	var blast_material := StandardMaterial3D.new()
 	blast_material.albedo_color = Color(tint.r, tint.g, tint.b, 0.58)
 	blast_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -423,6 +522,7 @@ func spawn_explosion(at: Vector3, blast_radius: float, tint: Color) -> void:
 	blast.scale = Vector3.ONE * 0.4
 	add_child(blast)
 	var flash := OmniLight3D.new()
+	flash.add_to_group("aim_hidden_effects")
 	flash.position = at + Vector3.UP * 0.8
 	flash.light_color = tint
 	flash.light_energy = 4.8 if blast_radius > 9.0 else 3.4
@@ -435,6 +535,7 @@ func spawn_explosion(at: Vector3, blast_radius: float, tint: Color) -> void:
 	get_tree().create_timer(0.16).timeout.connect(flash.queue_free)
 	for index in range(12):
 		var spark := MeshInstance3D.new()
+		spark.add_to_group("aim_hidden_effects")
 		var spark_mesh := SphereMesh.new()
 		spark_mesh.radius = randf_range(0.06, 0.12)
 		spark_mesh.height = spark_mesh.radius * 2.0
@@ -453,14 +554,29 @@ func spawn_explosion(at: Vector3, blast_radius: float, tint: Color) -> void:
 		spark_tween.tween_callback(spark.queue_free)
 
 func spawn_muzzle_flash(at: Vector3, color: Color) -> void:
-	fx.muzzle(at)
-	var light := OmniLight3D.new()
+	fx.muzzle(at, color)
+	# Reuse short-lived point lights to preserve the original muzzle lighting
+	# without allocating and freeing an OmniLight for every shot.
+	var light_index := -1
+	for index in range(muzzle_light_time_left.size()):
+		if muzzle_light_time_left[index] <= 0.0:
+			light_index = index
+			break
+	if light_index < 0:
+		if muzzle_light_pool.size() >= 32:
+			return
+		var new_light := OmniLight3D.new()
+		add_child(new_light)
+		muzzle_light_pool.append(new_light)
+		muzzle_light_time_left.append(0.0)
+		light_index = muzzle_light_pool.size() - 1
+	var light := muzzle_light_pool[light_index]
+	muzzle_light_time_left[light_index] = 0.07
 	light.position = at
 	light.light_color = color
 	light.light_energy = 1.8
 	light.omni_range = 3.0
-	add_child(light)
-	get_tree().create_timer(0.07).timeout.connect(light.queue_free)
+	light.visible = not aim_effects_hidden
 
 func _create_building(id: String, at: Vector3, data: Dictionary) -> StaticBody3D:
 	var root := StaticBody3D.new()
@@ -691,9 +807,15 @@ func _make_hud() -> void:
 	var brand := _label(top, "+ FIELDWORK   /   BASE DEFENSE", 20, Color(0.86, 0.92, 0.82))
 	brand.position = Vector2(22, 16)
 	phase_label = _label(top, "BUILD PHASE", 14, Color(0.72, 0.88, 0.38))
-	phase_label.position = Vector2(960, 18)
+	phase_label.position = Vector2(820, 18)
+	phase_label.size = Vector2(190, 28)
 	money_label = _label(top, "$%d" % money, 16, Color(0.9, 0.92, 0.82))
-	money_label.position = Vector2(1185, 17)
+	money_label.position = Vector2(1200, 17)
+	money_label.size = Vector2(75, 28)
+	money_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	kill_score_label = _label(top, "KILLS  0  ·  +0 PTS", 15, Color(0.86, 0.92, 0.82))
+	kill_score_label.position = Vector2(1015, 17)
+	kill_score_label.size = Vector2(180, 28)
 	spectator_menu_button = Button.new()
 	spectator_menu_button.text = "HIDE MENU  ·  H"
 	spectator_menu_button.position = Vector2(1265, 11)
@@ -724,8 +846,17 @@ func _make_hud() -> void:
 		card.pressed.connect(_select_building.bind(id))
 		left.add_child(card)
 		y += 57.0
-	var help := _label(left, "Click a card, then click open ground.\nQ rotates every selected piece.\nG opens or closes the nearest gate.", 12, Color(0.6, 0.67, 0.59))
+	var help := _label(left, "Click a card + ground to place. Q rotates.\nG toggles the nearest gate. V toggles grid.", 12, Color(0.6, 0.67, 0.59))
 	help.position = Vector2(20, 555)
+	grid_button = Button.new()
+	grid_button.text = "GRID  ON  ·  V"
+	grid_button.position = Vector2(16, 590)
+	grid_button.size = Vector2(260, 32)
+	grid_button.add_theme_font_size_override("font_size", 11)
+	grid_button.add_theme_color_override("font_color", Color(0.88, 0.92, 0.83))
+	grid_button.add_theme_stylebox_override("normal", _style(Color(0.13, 0.17, 0.13), Color(0.38, 0.47, 0.33)))
+	grid_button.pressed.connect(_toggle_placement_grid)
+	left.add_child(grid_button)
 	rotation_button = Button.new()
 	rotation_button.text = "ROTATE 90°  ·  Q"
 	rotation_button.position = Vector2(16, 635)
@@ -795,6 +926,16 @@ func _make_hud() -> void:
 	play_button.add_theme_color_override("font_color", Color(0.08, 0.11, 0.07))
 	play_button.pressed.connect(_enter_tps)
 	right.add_child(play_button)
+	restart_wave_button = Button.new()
+	restart_wave_button.text = "RESTART CURRENT WAVE"
+	restart_wave_button.position = Vector2(18, 562)
+	restart_wave_button.size = Vector2(224, 32)
+	restart_wave_button.add_theme_font_size_override("font_size", 11)
+	restart_wave_button.add_theme_color_override("font_color", Color(0.9, 0.8, 0.68))
+	restart_wave_button.add_theme_stylebox_override("normal", _style(Color(0.18, 0.12, 0.09), Color(0.48, 0.28, 0.17)))
+	restart_wave_button.pressed.connect(_restart_current_wave)
+	restart_wave_button.visible = false
+	right.add_child(restart_wave_button)
 	_refresh_squad_picker()
 	var controls := _label(right, "WASD  MOVE\nMOUSE  LOOK\nRMB  AIM\nLMB  FIRE\nC  COMMAND SQUAD\nG  GATE\nESC  COMMAND VIEW", 11, Color(0.55, 0.62, 0.55))
 	controls.position = Vector2(18, 600)
@@ -877,6 +1018,9 @@ func _erase_building_at_mouse() -> void:
 		status_label.text = "NO BUILDING UNDER THE ERASER BRUSH"
 		return
 	var building_id := str(target.get_meta("building_id", ""))
+	if building_id == "hq":
+		status_label.text = "HEADQUARTERS CANNOT BE ERASED"
+		return
 	var refund := int(specs.get(building_id, {}).get("cost", 0))
 	if target.has_method("set_processing"): target.set_physics_process(false)
 	buildings.erase(target)
@@ -944,7 +1088,7 @@ func _on_squad_selected(option_index: int) -> void:
 		status_label.text = "CLICK GROUND OR A WALL TO DEPLOY %s" % squads[selected_squad_index]["name"]
 
 func _assign_squad(at: Vector3, force_wall := false, selected_soldiers: Array = []) -> void:
-	var team: Array = _alive_squad(selected_squad_index) if placement_tool else soldiers
+	var team: Array = selected_soldiers if not selected_soldiers.is_empty() else (_alive_squad(selected_squad_index) if placement_tool else soldiers)
 	if team.is_empty():
 		status_label.text = "Select a squad with living soldiers first."
 		return
@@ -1037,6 +1181,9 @@ func _enter_tps() -> void:
 	var starting_raid := mode == "deploy"
 	if starting_raid:
 		mode = "raid"
+		wave_start_money = money
+		wave_start_points = kill_points_total
+		wave_start_player_kills = player_kill_score
 		placement_tool = false
 		spawn_left = 24 + (wave - 1) * 8
 		raid_time_remaining = 60.0 + float(wave - 1) * 15.0
@@ -1077,6 +1224,7 @@ func return_to_command_view() -> void:
 	combat_health_label.hide()
 	combat_ammo_label.hide()
 	scope_overlay.set("active", false)
+	_set_aim_effects_hidden(false)
 	play_button.text = "RESUME SOLDIER  →"
 	play_button.disabled = false
 	mode = "raid"
@@ -1150,9 +1298,17 @@ func _ground_point() -> Vector3:
 	return Vector3.INF
 
 func _snap(point: Vector3) -> Vector3:
+	if not placement_grid_enabled:
+		return Vector3(point.x, _terrain_height(point.x, point.z), point.z)
 	var x := roundf(point.x / GRID) * GRID
 	var z := roundf(point.z / GRID) * GRID
 	return Vector3(x, _terrain_height(x, z), z)
+
+func _toggle_placement_grid() -> void:
+	placement_grid_enabled = not placement_grid_enabled
+	if is_instance_valid(placement_grid): placement_grid.visible = placement_grid_enabled
+	if is_instance_valid(grid_button): grid_button.text = "GRID  ON  ·  V" if placement_grid_enabled else "GRID  OFF  ·  V"
+	status_label.text = "PLACEMENT GRID %s" % ("ON · SNAPPING ENABLED" if placement_grid_enabled else "OFF · FREE PLACEMENT")
 
 func _place_building(point: Vector3) -> void:
 	var spec: Dictionary = specs[selected_building]
@@ -1216,6 +1372,7 @@ func _recruit_squad(at: Vector3) -> void:
 		soldier.position = at + Vector3(float(i - 1) * 0.9, 0.1, 0.0)
 		add_child(soldier)
 		soldier.set_class(next_class)
+		soldier.call("upgrade_for_wave", defender_level)
 		soldiers.append(soldier)
 		squad_soldiers.append(soldier)
 	squads.append({"name": "SQUAD %02d" % squad_number, "building": null, "soldiers": squad_soldiers})
@@ -1224,7 +1381,7 @@ func _recruit_squad(at: Vector3) -> void:
 func _spawn_enemy() -> void:
 	var enemy: CharacterBody3D = EnemyScript.new()
 	var enemy_kind := 0
-	if wave >= 7 and spawn_left % 13 == 0:
+	if wave >= 5 and spawn_left % 13 == 0:
 		enemy_kind = 5
 	elif wave >= 4 and spawn_left % 11 == 0:
 		enemy_kind = 3
@@ -1239,22 +1396,31 @@ func _spawn_enemy() -> void:
 	var spawn_radius := 43.0 if enemy_kind in [4, 5] else 44.0
 	var spawn_x := cos(angle) * spawn_radius
 	var spawn_z := sin(angle) * spawn_radius
-	enemy.position = Vector3(spawn_x, _terrain_height(spawn_x, spawn_z) + (7.0 if enemy_kind == 5 else 0.12), spawn_z)
+	var spawn_position := Vector3(spawn_x, _terrain_height(spawn_x, spawn_z) + (7.0 if enemy_kind == 5 else 0.12), spawn_z)
+	enemy.position = spawn_position
+	var path_points: Array[Vector3] = []
+	if enemy_kind not in [4, 5] and is_instance_valid(hq):
+		path_points = _find_path(spawn_position, hq.global_position)
 	add_child(enemy)
-	if enemy_kind not in [4, 5]:
-		enemy.call("set_path", _find_path(enemy.global_position, hq.global_position))
-	# From wave 2 onward ordinary raiders arrive in two-person fire teams.
+	if is_instance_valid(enemy) and enemy.is_inside_tree() and enemy_kind not in [4, 5]:
+		enemy.call("set_path", path_points)
+	# Starting after wave 2, ordinary raiders arrive in two-person fire teams.
 	# Keep specialist vehicles and snipers as single spawns and do not count the
 	# partner against the wave's scheduled spawn slots.
-	if wave >= 2 and enemy_kind in [0, 1, 2]:
+	if wave >= 3 and enemy_kind in [0, 1, 2]:
 		var partner: CharacterBody3D = EnemyScript.new()
 		partner.call("configure", self, enemy_kind, wave)
 		var partner_angle := angle + randf_range(-0.09, 0.09)
 		var partner_x := cos(partner_angle) * (spawn_radius - 1.6)
 		var partner_z := sin(partner_angle) * (spawn_radius - 1.6)
-		partner.position = Vector3(partner_x, _terrain_height(partner_x, partner_z) + 0.12, partner_z)
+		var partner_position := Vector3(partner_x, _terrain_height(partner_x, partner_z) + 0.12, partner_z)
+		partner.position = partner_position
+		var partner_path: Array[Vector3] = []
+		if is_instance_valid(hq):
+			partner_path = _find_path(partner_position, hq.global_position)
 		add_child(partner)
-		partner.call("set_path", _find_path(partner.global_position, hq.global_position))
+		if is_instance_valid(partner) and partner.is_inside_tree():
+			partner.call("set_path", partner_path)
 
 func _find_path(start: Vector3, target: Vector3) -> Array[Vector3]:
 	var start_cell := Vector2i(roundi(start.x / GRID), roundi(start.z / GRID))
@@ -1333,7 +1499,7 @@ func _path_cell_blocked(cell: Vector2i) -> bool:
 	for structure in buildings:
 		if not is_instance_valid(structure): continue
 		if structure.get_meta("building_id") == "barbed_wire": continue
-		if structure.get_meta("building_id") == "gate" and bool(structure.get_meta("gate_open", true)):
+		if structure.get_meta("building_id") == "gate" and structure.get_meta("gate_open", true) == true:
 			continue
 		var footprint: Vector2 = structure.get_meta("model_footprint", structure.get_meta("footprint"))
 		var local_point := structure.to_local(point)
@@ -1351,7 +1517,7 @@ func _turret_fire() -> void:
 		if wait > 0.0: continue
 		var target: Node3D = null
 		var closest := 15.0 if kind == "turret" else 31.0
-		for enemy in get_tree().get_nodes_in_group("enemies"):
+		for enemy in cached_enemy_actors:
 			if not is_instance_valid(enemy): continue
 			var distance := structure.global_position.distance_to(enemy.global_position)
 			if distance < closest:
@@ -1360,7 +1526,9 @@ func _turret_fire() -> void:
 		if target:
 			var aim_head := structure.get_node_or_null("AimHead") as Node3D
 			if aim_head:
-				aim_head.look_at(Vector3(target.global_position.x, aim_head.global_position.y, target.global_position.z), Vector3.UP)
+				var flat_target := Vector3(target.global_position.x, aim_head.global_position.y, target.global_position.z)
+				if aim_head.global_position.distance_squared_to(flat_target) > 0.0001:
+					aim_head.look_at(flat_target, Vector3.UP)
 			var muzzle_y := 3.2
 			var ray := PhysicsRayQueryParameters3D.create(structure.global_position + Vector3.UP * muzzle_y, target.global_position + Vector3.UP * 0.9)
 			ray.exclude = [structure.get_rid()]
@@ -1373,15 +1541,17 @@ func _turret_fire() -> void:
 				play_sfx("turret", muzzle)
 				structure.set_meta("fire_wait", 0.65 if kind == "turret" else 1.65)
 
-func enemy_destroyed(enemy: Node3D, killer: Node = null) -> void:
+func enemy_destroyed(enemy: Node3D, score_points: int = 25) -> void:
 	if is_instance_valid(enemy):
 		wave_kills += 1
-		var player_kill := is_instance_valid(killer) and bool(killer.get("is_player"))
-		var kill_points := 30 if player_kill else 10
+		var kill_points := maxi(0, score_points)
 		money += kill_points
+		kill_points_total += kill_points
+		if kill_points >= 50: player_kill_score += 1
+		if is_instance_valid(kill_score_label): kill_score_label.text = "KILLS  %d  ·  %d PTS" % [player_kill_score, kill_points_total]
 		fx.play("die", enemy.global_position)
-		if bool(enemy.get("is_tank")) or bool(enemy.get("is_helicopter")):
-			spawn_explosion(enemy.global_position, 12.0 if bool(enemy.get("is_helicopter")) else 10.0, Color(1.0, 0.36, 0.08))
+		if enemy.is_tank or enemy.is_helicopter:
+			spawn_explosion(enemy.global_position, 12.0 if enemy.is_helicopter else 10.0, Color(1.0, 0.36, 0.08))
 		Visuals.spawn_fallen(self, enemy.character_model)
 		enemy.queue_free()
 	_update_hud()
@@ -1451,6 +1621,7 @@ func _wave_cleared() -> void:
 		if is_instance_valid(structure) and structure.get_meta("building_id") == "generator": reward += 100 + wave * 12
 	money += reward
 	_resupply()
+	_apply_wave_upgrades()
 	if wave % 2 == 0: base_level += 1
 	status_label.text = "WAVE %02d CLEARED  ·  REWARD $%d" % [wave, reward]
 	wave += 1
@@ -1463,6 +1634,28 @@ func _wave_cleared() -> void:
 	extras.banner("WAVE CLEARED  +$%d" % reward)
 	_update_hud()
 
+func _restart_current_wave() -> void:
+	if mode != "raid": return
+	if is_instance_valid(soldier_player):
+		soldier_player.call("exit_player_mode")
+	for enemy in get_tree().get_nodes_in_group("enemies"):
+		if is_instance_valid(enemy): enemy.queue_free()
+	wave_kills = 0
+	money = wave_start_money
+	kill_points_total = wave_start_points
+	player_kill_score = wave_start_player_kills
+	if is_instance_valid(kill_score_label):
+		kill_score_label.text = "KILLS  %d  ·  %d PTS" % [player_kill_score, kill_points_total]
+	_resupply()
+	mode = "deploy"
+	command_view_active = false
+	spectator_mode = false
+	_sync_command_menu_button()
+	_set_aim_effects_hidden(false)
+	_enter_tps()
+	status_label.text = "WAVE %02d RESTARTED  ·  DEFENDERS RESUPPLIED" % wave
+	if is_instance_valid(extras): extras.banner("WAVE %d RESTARTED" % wave)
+
 func _resupply() -> void:
 	# Between waves: the commander returns, everyone heals and reloads, the HQ is patched up.
 	if not is_instance_valid(commander): _make_commander()
@@ -1474,13 +1667,44 @@ func _resupply() -> void:
 			var top: float = structure.get_meta("max_hp")
 			structure.set_meta("hp", minf(top, float(structure.get_meta("hp")) + top * 0.35))
 
+func _apply_wave_upgrades() -> void:
+	# Gentle permanent growth each cleared wave: about 2.5% more HP per level.
+	hq_level = mini(hq_level + 1, 10)
+	defender_level = mini(defender_level + 1, 10)
+	if is_instance_valid(hq):
+		if hq_level <= 10 and hq_level > int(hq.get_meta("level", 1)):
+			var old_max: float = float(hq.get_meta("max_hp", 1000.0))
+			var hp_gain := maxf(20.0, old_max * 0.025)
+			var new_max := old_max + hp_gain
+			hq.set_meta("max_hp", new_max)
+			hq.set_meta("hp", minf(new_max, float(hq.get_meta("hp", old_max)) + hp_gain))
+		hq.set_meta("level", hq_level)
+	if is_instance_valid(commander):
+		commander.call("upgrade_for_wave", defender_level)
+	for troop in soldiers:
+		if is_instance_valid(troop):
+			troop.call("upgrade_for_wave", defender_level)
+
 func _restart() -> void:
 	get_tree().reload_current_scene()
+
+func _set_aim_effects_hidden(hidden: bool) -> void:
+	aim_effects_hidden = hidden
+	for light_index in range(muzzle_light_pool.size()):
+		if is_instance_valid(muzzle_light_pool[light_index]):
+			muzzle_light_pool[light_index].visible = not hidden and muzzle_light_time_left[light_index] > 0.0
+	if is_instance_valid(fx):
+		fx.visible = not hidden
+		fx.call("set_aim_suppressed", hidden)
+	for visual in get_tree().get_nodes_in_group("aim_hidden_effects"):
+		if is_instance_valid(visual): visual.visible = not hidden
 
 func _update_hud() -> void:
 	if not is_instance_valid(info_label): return
 	money_label.text = "FREE PLAY" if FREE_BUILD_MODE else "$%d" % money
-	info_label.text = "BASE LEVEL  %02d\nNEXT RAID  %02d\n\nHQ INTEGRITY  %d / 1000\nSTRUCTURES  %d\nSQUAD  %d SOLDIERS\nCOMMANDER  %s\n\nEnemy kills pay by threat. Clear rewards grow every wave; generators add escalating income." % [base_level, wave, int(hq.get_meta("hp")) if is_instance_valid(hq) else 0, buildings.size(), soldiers.size(), "READY" if is_instance_valid(commander) else "LOST"]
+	var hq_hp: int = int(hq.get_meta("hp")) if is_instance_valid(hq) else 0
+	var hq_max_hp: int = int(hq.get_meta("max_hp")) if is_instance_valid(hq) else 0
+	info_label.text = "BASE LEVEL  %02d\nNEXT RAID  %02d\n\nHQ LEVEL  %02d  ·  %d / %d HP\nDEFENDER LEVEL  %02d\nSTRUCTURES  %d\nSQUAD  %d SOLDIERS\nCOMMANDER  %s\n\nClear each wave for a small permanent HQ and defender health upgrade." % [base_level, wave, hq_level, hq_hp, hq_max_hp, defender_level, buildings.size(), soldiers.size(), "READY" if is_instance_valid(commander) else "LOST"]
 	play_button.disabled = mode not in ["deploy", "raid"] or (not is_instance_valid(commander) and soldiers.is_empty())
 
 func _rotate_preview() -> void:
