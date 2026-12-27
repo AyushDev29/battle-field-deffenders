@@ -8,6 +8,11 @@ var team := "friendly"
 var tint := Color(1.0, 0.76, 0.28)
 var travelled := 0.0
 var max_distance := 95.0
+var in_use := false
+var bullet_visual: MeshInstance3D
+var tracer_mesh: BoxMesh
+var shell_mesh: SphereMesh
+var bullet_material: StandardMaterial3D
 
 func setup(shooter_node: Node3D, start: Vector3, travel_direction: Vector3, travel_speed: float, hit_damage: float, faction: String, color: Color) -> void:
 	shooter = shooter_node
@@ -17,28 +22,47 @@ func setup(shooter_node: Node3D, start: Vector3, travel_direction: Vector3, trav
 	damage = hit_damage
 	team = faction
 	tint = color
+	travelled = 0.0
+	in_use = true
+	visible = true
+	set_physics_process(true)
+	if is_instance_valid(bullet_visual):
+		_refresh_visual()
+
+func deactivate() -> void:
+	in_use = false
+	visible = false
+	set_physics_process(false)
+	shooter = null
+	travelled = 0.0
 
 func _ready() -> void:
-	var visual := MeshInstance3D.new()
-	if team == "enemy_explosive":
-		var shell := SphereMesh.new()
-		shell.radius = 0.24
-		shell.height = 0.42
-		visual.mesh = shell
-	else:
-		var tracer := BoxMesh.new()
-		tracer.size = Vector3(0.05, 0.05, 1.1)
-		visual.mesh = tracer
-	var material := StandardMaterial3D.new()
-	material.albedo_color = tint
-	material.emission_enabled = true
-	material.emission = tint
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	visual.material_override = material
-	add_child(visual)
+	bullet_visual = MeshInstance3D.new()
+	tracer_mesh = BoxMesh.new()
+	tracer_mesh.size = Vector3(0.05, 0.05, 1.1)
+	shell_mesh = SphereMesh.new()
+	shell_mesh.radius = 0.24
+	shell_mesh.height = 0.42
+	bullet_material = StandardMaterial3D.new()
+	bullet_material.emission_enabled = true
+	bullet_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bullet_visual.material_override = bullet_material
+	add_child(bullet_visual)
+	_refresh_visual()
+	visible = in_use
+	set_physics_process(in_use)
+
+func _refresh_visual() -> void:
+	if not is_instance_valid(bullet_visual):
+		return
+	bullet_visual.mesh = shell_mesh if team == "enemy_explosive" else tracer_mesh
+	bullet_material.albedo_color = tint
+	bullet_material.emission = tint
 	look_at(global_position + direction, Vector3.UP)
 
 func _physics_process(delta: float) -> void:
+	if not in_use:
+		return
 	var step_distance := speed * delta
 	var next_position := global_position + direction * step_distance
 	var query := PhysicsRayQueryParameters3D.create(global_position, next_position)
@@ -51,13 +75,13 @@ func _physics_process(delta: float) -> void:
 		else:
 			_apply_hit(hit["collider"], hit["position"])
 		global_position = hit["position"]
-		queue_free()
+		(get_parent() as Node).call("recycle_bullet", self)
 		return
 	global_position = next_position
 	travelled += step_distance
 	if travelled >= max_distance:
 		if team == "enemy_explosive": get_parent().call("enemy_shell_exploded", global_position, damage)
-		queue_free()
+		(get_parent() as Node).call("recycle_bullet", self)
 
 func _apply_hit(target: Object, at: Vector3) -> void:
 	var game = get_parent()

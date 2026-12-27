@@ -59,6 +59,9 @@ var cached_enemy_actors: Array[Node3D] = []
 var cached_defender_actors: Array[Node3D] = []
 var guard_scan_interval := 0.22
 var melee_scan_interval := 0.14
+var path_blocked_cells: Dictionary = {}
+var path_blocked_cache_dirty := true
+var available_bullets: Array[Node3D] = []
 var muzzle_light_pool: Array[OmniLight3D] = []
 var muzzle_light_time_left: Array[float] = []
 var aim_effects_hidden := false
@@ -484,9 +487,20 @@ func play_sfx(kind: String, at := Vector3.INF) -> void:
 	player.play()
 
 func spawn_bullet(shooter: Node3D, origin: Vector3, direction: Vector3, travel_speed: float, hit_damage: float, faction: String, color: Color) -> void:
-	var projectile: Node3D = BulletScript.new()
-	projectile.call("setup", shooter, origin, direction, travel_speed, hit_damage, faction, color)
-	add_child(projectile)
+	var projectile: Node3D
+	while not available_bullets.is_empty() and not is_instance_valid(projectile):
+		projectile = available_bullets.pop_back()
+	if not is_instance_valid(projectile):
+		projectile = BulletScript.new()
+		projectile.call("setup", shooter, origin, direction, travel_speed, hit_damage, faction, color)
+		add_child(projectile)
+	else:
+		projectile.call("setup", shooter, origin, direction, travel_speed, hit_damage, faction, color)
+
+func recycle_bullet(projectile: Node3D) -> void:
+	if is_instance_valid(projectile) and projectile.get("in_use") == true:
+		projectile.call("deactivate")
+		available_bullets.append(projectile)
 
 func spawn_grenade(thrower: Node3D, origin: Vector3, throw_velocity: Vector3) -> void:
 	var grenade: RigidBody3D = GrenadeScript.new()
@@ -1045,6 +1059,7 @@ func _erase_building_at_mouse() -> void:
 	var refund := int(specs.get(building_id, {}).get("cost", 0))
 	if target.has_method("set_processing"): target.set_physics_process(false)
 	buildings.erase(target)
+	path_blocked_cache_dirty = true
 	money += refund
 	target.queue_free()
 	status_label.text = "%s REMOVED · $%d REFUNDED" % [str(specs.get(building_id, {}).get("name", "BUILDING")).to_upper(), refund]
@@ -1177,6 +1192,7 @@ func _toggle_gate_near_point(point: Vector3, radius: float) -> void:
 			nearest = structure
 	if nearest:
 		nearest.call("toggle_gate")
+		path_blocked_cache_dirty = true
 		play_sfx("build")
 		status_label.text = "GATE OPENED" if nearest.get_meta("gate_open") else "GATE CLOSED"
 
@@ -1359,6 +1375,7 @@ func _place_building(point: Vector3) -> void:
 	new_building.rotation.y = float(selected_rotation) * PI * 0.5
 	new_building.set_meta("footprint", footprint)
 	buildings.append(new_building)
+	path_blocked_cache_dirty = true
 	status_label.text = "%s DEPLOYED" % str(spec["name"]).to_upper()
 	play_sfx("build")
 	_update_hud()
@@ -1516,17 +1533,31 @@ func _find_path(start: Vector3, target: Vector3) -> Array[Vector3]:
 	return points
 
 func _path_cell_blocked(cell: Vector2i) -> bool:
-	var point := Vector3(float(cell.x) * GRID, 0.0, float(cell.y) * GRID)
+	if path_blocked_cache_dirty:
+		_rebuild_path_blocked_cache()
+	return path_blocked_cells.has(cell)
+
+func _rebuild_path_blocked_cache() -> void:
+	path_blocked_cells.clear()
 	for structure in buildings:
 		if not is_instance_valid(structure): continue
-		if structure.get_meta("building_id") == "barbed_wire": continue
-		if structure.get_meta("building_id") == "gate" and structure.get_meta("gate_open", true) == true:
+		var building_id: String = structure.get_meta("building_id", "")
+		if building_id == "barbed_wire": continue
+		if building_id == "gate" and structure.get_meta("gate_open", true) == true:
 			continue
-		var footprint: Vector2 = structure.get_meta("model_footprint", structure.get_meta("footprint"))
-		var local_point := structure.to_local(point)
-		if absf(local_point.x) < footprint.x * 0.5 + 0.72 and absf(local_point.z) < footprint.y * 0.5 + 0.72:
-			return true
-	return false
+		var footprint: Vector2 = structure.get_meta("model_footprint", structure.get_meta("footprint", Vector2.ONE))
+		var bound_radius := Vector2(footprint.x * 0.5 + 0.72, footprint.y * 0.5 + 0.72).length()
+		var min_x := maxi(-24, floori((structure.global_position.x - bound_radius) / GRID))
+		var max_x := mini(24, ceili((structure.global_position.x + bound_radius) / GRID))
+		var min_z := maxi(-24, floori((structure.global_position.z - bound_radius) / GRID))
+		var max_z := mini(24, ceili((structure.global_position.z + bound_radius) / GRID))
+		for cell_x in range(min_x, max_x + 1):
+			for cell_z in range(min_z, max_z + 1):
+				var point := Vector3(float(cell_x) * GRID, 0.0, float(cell_z) * GRID)
+				var local_point := structure.to_local(point)
+				if absf(local_point.x) < footprint.x * 0.5 + 0.72 and absf(local_point.z) < footprint.y * 0.5 + 0.72:
+					path_blocked_cells[Vector2i(cell_x, cell_z)] = true
+	path_blocked_cache_dirty = false
 
 func _turret_fire() -> void:
 	for structure in buildings:
@@ -1626,7 +1657,9 @@ func building_destroyed(building: Node3D) -> void:
 		start_button.disabled = false
 		start_button.pressed.disconnect(_begin_deployment)
 		start_button.pressed.connect(_restart)
-	if buildings.has(building): buildings.erase(building)
+	if buildings.has(building):
+		buildings.erase(building)
+		path_blocked_cache_dirty = true
 	_refresh_squad_picker()
 	_update_hud()
 
