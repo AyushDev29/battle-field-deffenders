@@ -294,6 +294,7 @@ func _add_vehicle_box(parent: Node3D, at: Vector3, dimensions: Vector3, material
 
 func _create_health_display() -> void:
 	health_label = Label3D.new()
+	health_label.font = ThemeDB.fallback_font
 	health_label.position = Vector3(0, 2.0, 0)
 	health_label.font_size = 42
 	health_label.pixel_size = 0.005

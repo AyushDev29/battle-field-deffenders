@@ -70,6 +70,7 @@ func _apply_hit(target: Object, at: Vector3) -> void:
 		if by_player:
 			game.extras.hit_marker(headshot)
 			var number := Label3D.new()
+			number.font = ThemeDB.fallback_font
 			number.text = str(roundi(damage * (2.0 if headshot else 1.0)))
 			number.modulate = Color(1.0, 0.25, 0.15) if headshot else Color(1.0, 0.9, 0.5)
 			number.font_size = 72 if headshot else 48

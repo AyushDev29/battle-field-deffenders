@@ -293,6 +293,7 @@ func _update_weapon_visuals() -> void:
 
 func _create_health_display() -> void:
 	health_label = Label3D.new()
+	health_label.font = ThemeDB.fallback_font
 	health_label.position = Vector3(0, 2.05, 0)
 	health_label.font_size = 42
 	health_label.pixel_size = 0.005
