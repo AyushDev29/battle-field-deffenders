@@ -12,7 +12,6 @@ const HudExtrasScript = preload("res://scripts/hud_extras.gd")
 const GRID := 2.0
 const HALF_MAP := 48.0
 const MAX_ACTIVE_ENEMIES := 72
-const MAX_SQUADS := 15
 const FREE_BUILD_MODE := false
 
 var specs := {
@@ -1014,7 +1013,7 @@ func _building_blurb(id: String) -> String:
 		"sniper": return "Long range · high damage, slow"
 		"sandbag": return "Low cover · protects defenders"
 		"barbed_wire": return "Slows and damages raiders"
-		"barracks": return "Recruit 3 soldiers · 15 squad limit"
+		"barracks": return "Recruit 3 soldiers · no building placed"
 		_: return "Utility building · no upkeep"
 
 func _select_building(id: String) -> void:
@@ -1353,9 +1352,6 @@ func _place_building(point: Vector3) -> void:
 	var footprint: Vector2 = spec["size"]
 	if selected_rotation % 2 == 1:
 		footprint = Vector2(footprint.y, footprint.x)
-	if selected_building == "barracks" and squads.size() >= MAX_SQUADS:
-		status_label.text = "SQUAD LIMIT REACHED  ·  %d / %d" % [squads.size(), MAX_SQUADS]
-		return
 	if not FREE_BUILD_MODE and money < int(spec["cost"]):
 		status_label.text = "NOT ENOUGH FUNDS FOR %s" % str(spec["name"]).to_upper()
 		return
@@ -1405,9 +1401,6 @@ func _find_squad_spawn(origin: Vector3) -> Vector3:
 	return Vector3.INF
 
 func _recruit_squad(at: Vector3) -> void:
-	if squads.size() >= MAX_SQUADS:
-		status_label.text = "SQUAD LIMIT REACHED  ·  %d / %d" % [squads.size(), MAX_SQUADS]
-		return
 	var squad_soldiers: Array[CharacterBody3D] = []
 	var squad_number := squads.size() + 1
 	for i in range(3):
@@ -1765,7 +1758,7 @@ func _update_hud() -> void:
 	money_label.text = "FREE PLAY" if FREE_BUILD_MODE else "$%d" % money
 	var hq_hp: int = int(hq.get_meta("hp")) if is_instance_valid(hq) else 0
 	var hq_max_hp: int = int(hq.get_meta("max_hp")) if is_instance_valid(hq) else 0
-	info_label.text = "BASE LEVEL  %02d\nNEXT RAID  %02d\n\nHQ LEVEL  %02d  ·  %d / %d HP\nDEFENDER LEVEL  %02d\nSTRUCTURES  %d\nSQUADS  %d / %d\nSOLDIERS  %d\nCOMMANDER  %s\n\nClear each wave for a small permanent HQ and defender health upgrade." % [base_level, wave, hq_level, hq_hp, hq_max_hp, defender_level, buildings.size(), squads.size(), MAX_SQUADS, soldiers.size(), "READY" if is_instance_valid(commander) else "LOST"]
+	info_label.text = "BASE LEVEL  %02d\nNEXT RAID  %02d\n\nHQ LEVEL  %02d  ·  %d / %d HP\nDEFENDER LEVEL  %02d\nSTRUCTURES  %d\nSQUAD  %d SOLDIERS\nCOMMANDER  %s\n\nClear each wave for a small permanent HQ and defender health upgrade." % [base_level, wave, hq_level, hq_hp, hq_max_hp, defender_level, buildings.size(), soldiers.size(), "READY" if is_instance_valid(commander) else "LOST"]
 	play_button.disabled = mode not in ["deploy", "raid"] or (not is_instance_valid(commander) and soldiers.is_empty())
 
 func _rotate_preview() -> void:
