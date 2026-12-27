@@ -12,8 +12,6 @@ const HudExtrasScript = preload("res://scripts/hud_extras.gd")
 const GRID := 2.0
 const HALF_MAP := 48.0
 const MAX_ACTIVE_ENEMIES := 72
-const REGULAR_SQUAD_LIMIT := 10
-const MAX_REINFORCEMENT_SQUADS := 5
 const MAX_SQUADS := 15
 const FREE_BUILD_MODE := false
 
@@ -1016,7 +1014,7 @@ func _building_blurb(id: String) -> String:
 		"sniper": return "Long range · high damage, slow"
 		"sandbag": return "Low cover · protects defenders"
 		"barbed_wire": return "Slows and damages raiders"
-		"barracks": return "Recruit 3 soldiers · 10 squads + 5 replacements"
+		"barracks": return "Recruit 3 soldiers · 15 squad limit"
 		_: return "Utility building · no upkeep"
 
 func _select_building(id: String) -> void:
@@ -1355,27 +1353,21 @@ func _place_building(point: Vector3) -> void:
 	var footprint: Vector2 = spec["size"]
 	if selected_rotation % 2 == 1:
 		footprint = Vector2(footprint.y, footprint.x)
-	if selected_building == "barracks" and not _can_recruit_squad():
-		status_label.text = _squad_recruit_block_reason()
+	if selected_building == "barracks" and squads.size() >= MAX_SQUADS:
+		status_label.text = "SQUAD LIMIT REACHED  ·  %d / %d" % [squads.size(), MAX_SQUADS]
 		return
 	if not FREE_BUILD_MODE and money < int(spec["cost"]):
 		status_label.text = "NOT ENOUGH FUNDS FOR %s" % str(spec["name"]).to_upper()
 		return
 	var at := _snap(point)
 	if selected_building == "barracks":
-		var is_reinforcement := squads.size() >= REGULAR_SQUAD_LIMIT
-		var spawn_origin := hq.global_position if is_reinforcement and is_instance_valid(hq) else at
-		var spawn_at := _find_squad_spawn(spawn_origin)
+		var spawn_at := _find_squad_spawn(at)
 		if spawn_at == Vector3.INF:
-			status_label.text = "NO CLEAR SPACE NEAR HQ FOR REINFORCEMENTS" if is_reinforcement else "NO CLEAR SPACE TO DEPLOY THIS SQUAD"
+			status_label.text = "NO CLEAR SPACE TO DEPLOY THIS SQUAD"
 			return
 		if not FREE_BUILD_MODE: money -= int(spec["cost"])
-		_recruit_squad(spawn_at, is_reinforcement)
-		if is_reinforcement:
-			_assign_reinforcement_to_hq(squads.size() - 1)
-			status_label.text = "HQ REINFORCEMENT CALLED  ·  3 SOLDIERS DEFENDING"
-		else:
-			status_label.text = "SQUAD RECRUITED  ·  3 SOLDIERS READY"
+		_recruit_squad(spawn_at)
+		status_label.text = "SQUAD RECRUITED  ·  3 SOLDIERS READY"
 		play_sfx("build")
 		_update_hud()
 		return
@@ -1412,31 +1404,9 @@ func _find_squad_spawn(origin: Vector3) -> Vector3:
 				if _is_placement_clear(candidate, Vector2(1.5, 1.5)): return candidate
 	return Vector3.INF
 
-func _can_recruit_squad() -> bool:
-	if squads.size() < REGULAR_SQUAD_LIMIT:
-		return true
+func _recruit_squad(at: Vector3) -> void:
 	if squads.size() >= MAX_SQUADS:
-		return false
-	var reinforcements_used := squads.size() - REGULAR_SQUAD_LIMIT
-	if reinforcements_used >= MAX_REINFORCEMENT_SQUADS:
-		return false
-	var wiped_squads := 0
-	for squad_index in range(squads.size()):
-		if _alive_squad(squad_index).is_empty():
-			wiped_squads += 1
-	return reinforcements_used < mini(wiped_squads, MAX_REINFORCEMENT_SQUADS)
-
-func _squad_recruit_block_reason() -> String:
-	if squads.size() >= MAX_SQUADS:
-		return "SQUAD LIMIT REACHED  ·  15 / 15"
-	var reinforcements_used := maxi(0, squads.size() - REGULAR_SQUAD_LIMIT)
-	if reinforcements_used >= MAX_REINFORCEMENT_SQUADS:
-		return "ALL 5 HQ REINFORCEMENTS USED"
-	return "HQ REINFORCEMENTS UNLOCK WHEN A SQUAD IS WIPED"
-
-func _recruit_squad(at: Vector3, is_reinforcement := false) -> void:
-	if not _can_recruit_squad():
-		status_label.text = _squad_recruit_block_reason()
+		status_label.text = "SQUAD LIMIT REACHED  ·  %d / %d" % [squads.size(), MAX_SQUADS]
 		return
 	var squad_soldiers: Array[CharacterBody3D] = []
 	var squad_number := squads.size() + 1
@@ -1450,24 +1420,8 @@ func _recruit_squad(at: Vector3, is_reinforcement := false) -> void:
 		soldier.call("upgrade_for_wave", defender_level)
 		soldiers.append(soldier)
 		squad_soldiers.append(soldier)
-	squads.append({"name": "SQUAD %02d" % squad_number, "building": null, "soldiers": squad_soldiers, "order": "HQ DEFENSE" if is_reinforcement else "IDLE", "is_reinforcement": is_reinforcement})
+	squads.append({"name": "SQUAD %02d" % squad_number, "building": null, "soldiers": squad_soldiers})
 	_refresh_squad_picker()
-
-func _assign_reinforcement_to_hq(squad_index: int) -> void:
-	if not is_instance_valid(hq) or squad_index < 0 or squad_index >= squads.size():
-		return
-	var troops := _alive_squad(squad_index)
-	if troops.is_empty():
-		return
-	var reinforcement_index := squad_index - REGULAR_SQUAD_LIMIT
-	var angle := TAU * float(reinforcement_index) / float(MAX_REINFORCEMENT_SQUADS)
-	var outward := Vector3(cos(angle), 0.0, sin(angle))
-	var tangent := Vector3(-outward.z, 0.0, outward.x)
-	var anchor := hq.global_position + outward * 8.0
-	for troop_index in range(troops.size()):
-		var post := anchor + tangent * (float(troop_index) - float(troops.size() - 1) * 0.5) * 1.4
-		post.y = _terrain_height(post.x, post.z)
-		troops[troop_index].call("set_command", post)
 
 func _spawn_enemy() -> void:
 	var enemy: CharacterBody3D = EnemyScript.new()
