@@ -1,0 +1,90 @@
+extends Node3D
+
+var shooter: Node3D
+var direction := Vector3.FORWARD
+var speed := 42.0
+var damage := 20.0
+var team := "friendly"
+var tint := Color(1.0, 0.76, 0.28)
+var travelled := 0.0
+var max_distance := 95.0
+
+func setup(owner: Node3D, start: Vector3, travel_direction: Vector3, travel_speed: float, hit_damage: float, faction: String, color: Color) -> void:
+	shooter = owner
+	position = start
+	direction = travel_direction.normalized()
+	speed = travel_speed
+	damage = hit_damage
+	team = faction
+	tint = color
+
+func _ready() -> void:
+	var visual := MeshInstance3D.new()
+	if team == "enemy_explosive":
+		var shell := SphereMesh.new()
+		shell.radius = 0.24
+		shell.height = 0.42
+		visual.mesh = shell
+	else:
+		var tracer := BoxMesh.new()
+		tracer.size = Vector3(0.05, 0.05, 1.1)
+		visual.mesh = tracer
+	var material := StandardMaterial3D.new()
+	material.albedo_color = tint
+	material.emission_enabled = true
+	material.emission = tint
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	visual.material_override = material
+	add_child(visual)
+	look_at(global_position + direction, Vector3.UP)
+
+func _physics_process(delta: float) -> void:
+	var step_distance := speed * delta
+	var next_position := global_position + direction * step_distance
+	var query := PhysicsRayQueryParameters3D.create(global_position, next_position)
+	if is_instance_valid(shooter):
+		query.exclude = [shooter.get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	if not hit.is_empty():
+		if team == "enemy_explosive":
+			get_parent().call("enemy_shell_exploded", hit["position"], damage)
+		else:
+			_apply_hit(hit["collider"], hit["position"])
+		global_position = hit["position"]
+		queue_free()
+		return
+	global_position = next_position
+	travelled += step_distance
+	if travelled >= max_distance:
+		if team == "enemy_explosive": get_parent().call("enemy_shell_exploded", global_position, damage)
+		queue_free()
+
+func _apply_hit(target: Object, at: Vector3) -> void:
+	var game = get_parent()
+	if not is_instance_valid(target) or not target is Node: return
+	var hit_node := target as Node
+	var by_player: bool = is_instance_valid(shooter) and shooter.get("is_player") == true
+	if team == "friendly" and hit_node.is_in_group("enemies"):
+		var headshot: bool = by_player and not target.is_tank and not target.is_helicopter and at.y - target.global_position.y > 1.12
+		game.fx.impact(at, not target.is_tank and not target.is_helicopter)
+		if by_player:
+			game.extras.hit_marker(headshot)
+			var number := Label3D.new()
+			number.text = str(roundi(damage * (2.0 if headshot else 1.0)))
+			number.modulate = Color(1.0, 0.25, 0.15) if headshot else Color(1.0, 0.9, 0.5)
+			number.font_size = 72 if headshot else 48
+			number.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			number.no_depth_test = true
+			game.add_child(number)
+			number.global_position = at + Vector3.UP * 0.3
+			var rise := number.create_tween()
+			rise.tween_property(number, "position", number.position + Vector3.UP * 1.1, 0.6)
+			rise.tween_callback(number.queue_free)
+		target.take_damage(damage * (2.0 if headshot else 1.0), shooter)
+		return
+	game.fx.impact(at, false)
+	if team == "enemy" and hit_node.is_in_group("defenders"):
+		if target.is_player and is_instance_valid(shooter): game.extras.damaged(shooter.global_position)
+		target.take_damage(damage)
+	elif team == "enemy" and hit_node.is_in_group("buildings"):
+		target.damage_building(damage)
