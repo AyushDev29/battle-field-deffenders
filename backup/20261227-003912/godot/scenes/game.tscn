@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://cy0xuqypjfk2r"]
+
+[ext_resource type="Script" uid="uid://cglnuyv3r0lno" path="res://scripts/game.gd" id="1"]
+
+[node name="Fieldwork" type="Node3D" unique_id=798436467]
+script = ExtResource("1")
