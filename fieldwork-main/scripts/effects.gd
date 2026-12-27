@@ -69,15 +69,21 @@ func _sprite(texture: Texture2D, at: Vector3, size: float, tint: Color) -> Sprit
 	add_child(sprite)
 	return sprite
 
+func _in_quality_view(at: Vector3, margin := 96.0) -> bool:
+	if not is_instance_valid(game):
+		return true
+	var visible_to_camera: bool = game.call("is_point_in_quality_view", at, margin, 14.0)
+	return visible_to_camera
+
 func muzzle(at: Vector3, tint := Color(1.0, 0.85, 0.5)) -> void:
-	if aim_suppressed: return
+	if aim_suppressed or not _in_quality_view(at): return
 	var sprite := _sprite(BURST, at, 0.55, tint)
 	sprite.region_enabled = true
 	sprite.region_rect = Rect2(randi() % 2 * 256, 0, 256, 256)
 	get_tree().create_timer(0.05).timeout.connect(sprite.queue_free)
 
 func puff(at: Vector3, size: float, tint: Color, life: float, rise: float) -> void:
-	if aim_suppressed: return
+	if aim_suppressed or not _in_quality_view(at): return
 	var sprite := _sprite(SMOKE, at, size * 0.4, tint)
 	var tween := sprite.create_tween().set_parallel()
 	tween.tween_property(sprite, "position", at + Vector3(randf_range(-0.4, 0.4), rise, randf_range(-0.4, 0.4)), life)
@@ -88,10 +94,11 @@ func puff(at: Vector3, size: float, tint: Color, life: float, rise: float) -> vo
 func impact(at: Vector3, fleshy: bool) -> void:
 	puff(at, 0.7 if fleshy else 1.1, Color(0.75, 0.15, 0.1, 0.8) if fleshy else Color(0.6, 0.5, 0.36, 0.75), 0.4, 0.4)
 
-func explosion(at: Vector3, radius: float) -> void:
-	for i in 9:
-		var offset := Vector3(randf_range(-1, 1), randf_range(0, 0.6), randf_range(-1, 1)) * radius * 0.3
-		puff(at + offset, radius * randf_range(0.5, 0.8), Color(0.22, 0.2, 0.18, 0.85), randf_range(1.2, 2.2), 3.0)
+func explosion(at: Vector3, radius: float, detailed := true) -> void:
+	if detailed:
+		for i in 9:
+			var offset := Vector3(randf_range(-1, 1), randf_range(0, 0.6), randf_range(-1, 1)) * radius * 0.3
+			puff(at + offset, radius * randf_range(0.5, 0.8), Color(0.22, 0.2, 0.18, 0.85), randf_range(1.2, 2.2), 3.0)
 	play("boom", at)
 	var viewer := get_viewport().get_camera_3d()
 	if viewer:

@@ -45,6 +45,8 @@ var no_shot_time := 0.0
 var melee_target: Node3D
 var melee_target_is_unit := false
 var melee_scan_wait := 0.0
+var camera_quality_active := true
+var camera_quality_check_wait := 0.0
 
 func configure(owner_game: Node3D, kind: int, wave_number: int) -> void:
 	game = owner_game
@@ -83,6 +85,7 @@ func configure(owner_game: Node3D, kind: int, wave_number: int) -> void:
 
 func _ready() -> void:
 	add_to_group("enemies")
+	camera_quality_check_wait = randf_range(0.0, 0.28)
 	if is_tank:
 		var tank_shape := BoxShape3D.new()
 		tank_shape.size = Vector3(2.8, 1.85, 4.2)
@@ -340,16 +343,21 @@ func _add_weapon_box(parent: Node3D, at: Vector3, size: Vector3, material: Mater
 	parent.add_child(piece)
 
 func _process(delta: float) -> void:
-	if is_instance_valid(helicopter_rotor): helicopter_rotor.rotation.y += delta * 24.0
-	if is_instance_valid(helicopter_tail_rotor): helicopter_tail_rotor.rotation.x += delta * 26.0
+	_update_camera_quality(delta)
+	if camera_quality_active:
+		if is_instance_valid(helicopter_rotor): helicopter_rotor.rotation.y += delta * 24.0
+		if is_instance_valid(helicopter_tail_rotor): helicopter_tail_rotor.rotation.x += delta * 26.0
 	var horizontal_speed := Vector2(velocity.x, velocity.z).length()
-	if horizontal_speed > 0.3:
+	if camera_quality_active and horizontal_speed > 0.3:
 		walk_clock += delta * horizontal_speed * 2.2
-	if rig:
+	if camera_quality_active and rig:
 		rig.position.y = sin(walk_clock * 2.0) * 0.045 if horizontal_speed > 0.3 else 0.0
 	health_bar_time = maxf(0.0, health_bar_time - delta)
 	hit_flash_time = maxf(0.0, hit_flash_time - delta)
 	shoot_animation_time = maxf(0.0, shoot_animation_time - delta)
+	if not camera_quality_active:
+		if is_instance_valid(health_label): health_label.visible = false
+		return
 	if is_instance_valid(health_label): health_label.visible = health_bar_time > 0.0
 	if (hit_flash_time > 0.0) != flashing:
 		flashing = hit_flash_time > 0.0
@@ -367,6 +375,27 @@ func _process(delta: float) -> void:
 		else:
 			_play_character_animation("Idle")
 
+func _update_camera_quality(delta: float) -> void:
+	if not is_instance_valid(game):
+		camera_quality_active = true
+		return
+	camera_quality_check_wait -= delta
+	if camera_quality_check_wait > 0.0:
+		return
+	camera_quality_check_wait = randf_range(0.2, 0.32)
+	var detailed_now: bool = game.call("is_actor_in_quality_view", self)
+	if detailed_now == camera_quality_active:
+		return
+	camera_quality_active = detailed_now
+	if is_instance_valid(character_animator):
+		if camera_quality_active:
+			character_animator.play()
+		else:
+			character_animator.pause()
+	if camera_quality_active:
+		target_refresh_wait = minf(target_refresh_wait, 0.18)
+		melee_scan_wait = minf(melee_scan_wait, 0.1)
+
 func set_path(points: Array[Vector3]) -> void:
 	path = points
 	path_index = 0
@@ -378,7 +407,8 @@ func _physics_process(delta: float) -> void:
 	no_shot_time += delta
 	wire_damage_wait = maxf(0.0, wire_damage_wait - delta)
 	wire_slow_time = maxf(0.0, wire_slow_time - delta)
-	target_refresh_wait -= delta
+	var decision_rate := 1.0 if camera_quality_active else 0.45
+	target_refresh_wait -= delta * decision_rate
 	cover_wait -= delta
 	if cover_time > 0.0:
 		cover_time -= delta
@@ -489,8 +519,11 @@ func _physics_process(delta: float) -> void:
 			velocity.x *= 0.3
 			velocity.z *= 0.3
 			return
-	melee_scan_wait -= delta
-	if melee_scan_wait <= 0.0 or not is_instance_valid(melee_target) or melee_target.is_queued_for_deletion():
+	melee_scan_wait -= delta * decision_rate
+	var melee_target_lost := is_instance_valid(melee_target) and melee_target.is_queued_for_deletion()
+	if not is_instance_valid(melee_target) or melee_target_lost:
+		melee_target = null
+	if melee_scan_wait <= 0.0 or melee_target_lost:
 		melee_target = null
 		melee_target_is_unit = false
 		var target_dist := 2.35

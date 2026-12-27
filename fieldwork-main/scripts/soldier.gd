@@ -38,6 +38,8 @@ var guard_damage := 12.0
 var guard_delay := 0.22
 var guard_target: Node3D
 var guard_scan_wait := 0.0
+var camera_quality_active := true
+var camera_quality_check_wait := 0.0
 const CLASSES := [["RIFLEMAN", 17.0, 12.0, 0.22, 1.0], ["SNIPER", 34.0, 55.0, 1.6, 0.8]]
 var kick := Vector3.ZERO
 var flash_sprite: Sprite3D
@@ -84,6 +86,7 @@ func _ready() -> void:
 	# Stagger inexpensive target scans across the squad instead of making every
 	# soldier walk the full enemy list on every physics frame.
 	guard_scan_wait = randf_range(0.0, 0.24)
+	camera_quality_check_wait = randf_range(0.0, 0.24)
 	add_to_group("defenders")
 	var body_shape := CapsuleShape3D.new()
 	body_shape.radius = 0.32
@@ -319,6 +322,13 @@ func _add_box_under(parent: Node3D, at: Vector3, size: Vector3, material: Materi
 	return visual
 
 func _process(delta: float) -> void:
+	_update_camera_quality(delta)
+	health_bar_time = maxf(0.0, health_bar_time - delta)
+	hit_flash_time = maxf(0.0, hit_flash_time - delta)
+	shoot_animation_time = maxf(0.0, shoot_animation_time - delta)
+	if not camera_quality_active and not is_player:
+		if is_instance_valid(health_label): health_label.visible = false
+		return
 	var horizontal_speed := Vector2(velocity.x, velocity.z).length()
 	if horizontal_speed > 0.3:
 		walk_clock += delta * horizontal_speed * 2.3
@@ -348,9 +358,6 @@ func _process(delta: float) -> void:
 		var held := Vector3(0.0, -0.17, -0.5) if is_aiming else rest
 		weapon_root.position.x = lerpf(weapon_root.position.x, held.x + sin(walk_clock) * 0.018 * sway, 0.3)
 		weapon_root.position.y = lerpf(weapon_root.position.y, held.y + absf(cos(walk_clock)) * 0.016 * sway, 0.3)
-	health_bar_time = maxf(0.0, health_bar_time - delta)
-	hit_flash_time = maxf(0.0, hit_flash_time - delta)
-	shoot_animation_time = maxf(0.0, shoot_animation_time - delta)
 	if is_instance_valid(health_label): health_label.visible = health_bar_time > 0.0
 	if (hit_flash_time > 0.0) != flashing:
 		flashing = hit_flash_time > 0.0
@@ -369,6 +376,26 @@ func _process(delta: float) -> void:
 			_play_character_animation("Idle")
 	muzzle_flash_timer = maxf(0.0, muzzle_flash_timer - delta)
 	if is_instance_valid(muzzle_flash): muzzle_flash.visible = muzzle_flash_timer > 0.0
+
+func _update_camera_quality(delta: float) -> void:
+	if is_player or not is_instance_valid(game):
+		camera_quality_active = true
+		return
+	camera_quality_check_wait -= delta
+	if camera_quality_check_wait > 0.0:
+		return
+	camera_quality_check_wait = randf_range(0.18, 0.3)
+	var detailed_now: bool = game.call("is_actor_in_quality_view", self)
+	if detailed_now == camera_quality_active:
+		return
+	camera_quality_active = detailed_now
+	if is_instance_valid(character_animator):
+		if camera_quality_active:
+			character_animator.play()
+		else:
+			character_animator.pause()
+	if camera_quality_active:
+		guard_scan_wait = minf(guard_scan_wait, 0.05)
 
 func _mat(color: Color) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
@@ -508,10 +535,17 @@ func _update_guard(delta: float) -> void:
 	fire_timer = maxf(0.0, fire_timer - delta)
 	guard_scan_wait -= delta
 	var target_enemy: Node3D = guard_target
-	if not is_instance_valid(target_enemy) or target_enemy.is_queued_for_deletion() or global_position.distance_squared_to(target_enemy.global_position) > guard_range * guard_range:
+	var target_lost := false
+	if is_instance_valid(target_enemy):
+		if target_enemy.is_queued_for_deletion() or global_position.distance_squared_to(target_enemy.global_position) > guard_range * guard_range:
+			target_enemy = null
+			guard_target = null
+			target_lost = true
+	else:
 		target_enemy = null
 		guard_target = null
-		guard_scan_wait = 0.0
+	if target_lost:
+		guard_scan_wait = minf(guard_scan_wait, 0.08)
 	if guard_scan_wait <= 0.0:
 		var nearest_squared := guard_range * guard_range
 		target_enemy = null
@@ -524,7 +558,8 @@ func _update_guard(delta: float) -> void:
 				nearest_squared = distance_squared
 				target_enemy = enemy
 		guard_target = target_enemy
-		guard_scan_wait = float(game.call("get_guard_scan_interval")) + randf_range(0.0, 0.06)
+		var scan_scale := 1.0 if camera_quality_active else 2.25
+		guard_scan_wait = float(game.call("get_guard_scan_interval")) * scan_scale + randf_range(0.0, 0.06 * scan_scale)
 	if target_enemy and fire_timer <= 0.0:
 		_look_at_flat(target_enemy.global_position)
 		var ray := PhysicsRayQueryParameters3D.create(global_position + Vector3.UP * 1.62, target_enemy.global_position + Vector3.UP * 1.05)

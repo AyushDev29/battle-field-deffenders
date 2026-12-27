@@ -205,6 +205,22 @@ func get_guard_scan_interval() -> float:
 func get_melee_scan_interval() -> float:
 	return melee_scan_interval
 
+func is_actor_in_quality_view(actor: Node3D) -> bool:
+	if not is_instance_valid(actor):
+		return false
+	return is_point_in_quality_view(actor.global_position + Vector3.UP * 0.85, 112.0, 16.0)
+
+func is_point_in_quality_view(world_point: Vector3, screen_margin := 96.0, near_distance := 14.0) -> bool:
+	var active_camera := get_viewport().get_camera_3d()
+	if not is_instance_valid(active_camera):
+		return true
+	if active_camera.global_position.distance_squared_to(world_point) <= near_distance * near_distance:
+		return true
+	if active_camera.is_position_behind(world_point):
+		return false
+	var screen_point := active_camera.unproject_position(world_point)
+	return get_viewport().get_visible_rect().grow(screen_margin).has_point(screen_point)
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and event.keycode == KEY_F11:
 		var current_mode := DisplayServer.window_get_mode()
@@ -504,7 +520,10 @@ func enemy_shell_exploded(at: Vector3, shell_damage: float) -> void:
 	spawn_explosion(at, radius, Color(1.0, 0.34, 0.06))
 
 func spawn_explosion(at: Vector3, blast_radius: float, tint: Color) -> void:
-	fx.explosion(at, blast_radius)
+	var detailed_effect: bool = is_point_in_quality_view(at, maxf(112.0, blast_radius * 12.0), 18.0)
+	fx.explosion(at, blast_radius, detailed_effect)
+	if not detailed_effect:
+		return
 	var blast := MeshInstance3D.new()
 	var blast_mesh := SphereMesh.new()
 	blast_mesh.radius = 0.5
@@ -554,6 +573,8 @@ func spawn_explosion(at: Vector3, blast_radius: float, tint: Color) -> void:
 		spark_tween.tween_callback(spark.queue_free)
 
 func spawn_muzzle_flash(at: Vector3, color: Color) -> void:
+	if not is_point_in_quality_view(at, 112.0, 14.0):
+		return
 	fx.muzzle(at, color)
 	# Reuse short-lived point lights to preserve the original muzzle lighting
 	# without allocating and freeing an OmniLight for every shot.
